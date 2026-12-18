@@ -80,6 +80,10 @@ test("thresholds count the whole league, as in the RC 025 thread", () => {
 test("numbering continues from the league's own posts", () => {
 	assert.equal(nextNumber(["@everyone \nRC 028 - Increase Interception Penalty - Rejected\nRyan", "RC 024 - Drop two bench spots - Passed", "chat"]), 29);
 	assert.equal(nextNumber([]), 1);
+	// As #Votes and the History Book really write them:
+	assert.equal(nextNumber(["@everyone\n**RC 028 - Increase Interception Penalty from -1 to -2 - Rejected**\nRyan", "**RC 027 - Anti-Tanking (Revised) - Passed**", "**R.C.14: COVID Lineup Contingencies**"]), 29);
+	assert.equal(nextNumber(["- R.C.1: IDP (Michael Neeley, Rejected)\n- RC 026 - 2/3 Majority Rules (Travis Lynes, 2023, Passed)"]), 27);
+	assert.equal(nextNumber(["the RC 040 thread said", "ARC 050"]), 1, "only a line's own RC counts");
 });
 
 test("schedule: each live state acts once its deadline passes", () => {

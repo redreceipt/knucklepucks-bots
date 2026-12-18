@@ -110,8 +110,8 @@ export function readPost(post) {
 /** Yes votes needed out of the whole league, the way the league counts: 2/3 of 12 is 8, 3/4 is 9. */
 export const needed = ([top, bottom], members) => Math.ceil((members * top) / bottom);
 
-/** The highest RC number in any of these messages, plus one. */
-export const nextNumber = (contents) => Math.max(0, ...contents.flatMap((c) => [...c.matchAll(/^RC\s*0*(\d+)\b/gm)].map((m) => Number(m[1])))) + 1;
+/** The highest RC number in any of these messages, plus one. Lines may start with markdown, as in "**RC 028 - …**" or "- R.C.14: …". */
+export const nextNumber = (contents) => Math.max(0, ...contents.flatMap((c) => [...c.matchAll(/^[\s*_>~-]*R\.?C\.?\s*0*(\d+)\b/gm)].map((m) => Number(m[1])))) + 1;
 
 /** What a live proposal needs once its deadline passes. */
 export const nextStep = ({ state, deadline, now }) => (deadline && now >= deadline ? ({ discussion: "openVoting", voting: "closeVoting", override: "closeOverride" }[state] ?? null) : null);
