@@ -5,3 +5,4 @@ auth.json
 channels.json
 *.bak
 amendments.jsonl
+drafts.json*

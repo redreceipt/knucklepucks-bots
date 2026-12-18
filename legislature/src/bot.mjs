@@ -1,12 +1,14 @@
-// /proposal → commish approves or sends back → #Votes post + "Discuss RC 0NN" thread → 👍/👎 vote → result in #Votes,
+// /proposal → commish discusses it privately, then approves or sends it back → #Votes post + "Discuss RC 0NN" thread → 👍/👎 vote → result in #Votes,
 // the thread, and The-History-Book → the LLM amends the Constitution (every edit logged on disk) → commish may veto (3/4 override vote).
-// No database: each proposal's state lives in its #Votes post; votes are reactions on it.
+// No database: each proposal's state lives in its #Votes post; votes are reactions on it. Before approval, every copy of
+// a draft lives in a message (the commish's DM, the proposer's receipt, the review thread) and in drafts.json.
 
-import { Client, Events, GatewayIntentBits, MessageFlags } from "discord.js";
-import { draftAmendment } from "./amend.mjs";
+import { readFileSync, renameSync, writeFileSync } from "node:fs";
+import { ChannelType, Client, Events, GatewayIntentBits, MessageFlags } from "discord.js";
+import { draftAmendment, proofread } from "./amend.mjs";
 import { amend, revert } from "./constitution.mjs";
 import { say } from "./copy.mjs";
-import { FIELDS, FRACTIONS, draftModal, draftPost, historyLine, needed, nextNumber, nextStep, numbered, overridePost, rc, readPost, resultPost, shortNames, tally, vetoPost, when, withStatus, year } from "./proposal.mjs";
+import { FIELDS, FRACTIONS, applyFixes, draftModal, draftPost, fixList, historyLine, needed, nextNumber, nextStep, numbered, overridePost, rc, readDraft, readFixes, readPost, resultPost, shortNames, tally, vetoPost, when, withStatus, year } from "./proposal.mjs";
 
 const env = process.env;
 const required = (key) => env[key] || (console.error(`Missing ${key}; see .env.example`), process.exit(1));
@@ -31,11 +33,19 @@ const shortName = (id) => short[id] ?? `<@${id}>`;
 
 // Message Content lets the bot read posts it didn't write: the commish's old RC posts and Constitution.
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.MessageContent] });
-const drafts = new Map(); // user id → last form answers, so Edit and revisions come back prefilled
+// User id → last form answers, so /proposal and Edit come back prefilled, even after a restart.
+const DRAFTS = "drafts.json";
+const drafts = new Map(Object.entries((() => { try { return JSON.parse(readFileSync(DRAFTS, "utf8")); } catch { return {}; } })()));
+function saveDraft(id, values) {
+	values ? drafts.set(id, values) : drafts.delete(id);
+	writeFileSync(`${DRAFTS}.tmp`, JSON.stringify(Object.fromEntries(drafts)));
+	renameSync(`${DRAFTS}.tmp`, DRAFTS);
+}
 const handled = new Set(); // commish DMs already acted on, against double clicks
 let guild;
 
 const button = (id, label, style) => ({ type: 2, custom_id: `kp:${id}`, label, style });
+const link = (url, label) => ({ type: 2, style: 5, url, label });
 const row = (...components) => ({ type: 1, components });
 const ephemeral = (content) => ({ content, flags: MessageFlags.Ephemeral });
 const hours = (ms) => `${+(ms / HOUR).toFixed(2)}h`;
@@ -43,6 +53,12 @@ const noPings = { parse: [] };
 const safely = (label, fn) => Promise.resolve().then(fn).catch((err) => console.error(`${label} failed:`, err));
 const threadOf = (m) => client.channels.fetch(m.id).catch(() => null); // a message's thread shares its id
 const vars = (p, extra) => ({ rc: rc(p.number), ...extra });
+const proposerOf = (dm) => dm.content.match(/<@(\d+)>/)[1]; // the commish DM mentions the proposer first
+const votesChannel = () => client.channels.fetch(config.votes);
+const nextRc = async () => nextNumber([...(await (await votesChannel()).messages.fetch({ limit: 100 })).values()].map((m) => m.content));
+const reviewName = (title) => `Review: ${title}`.slice(0, 100);
+/** The open private #Votes thread where the commish and the proposer talk a draft over, if there is one. */
+const findReview = async (title) => (await (await votesChannel()).threads.fetchActive()).threads.find((t) => t.name === reviewName(title));
 
 // Commish actions and the scheduler share one queue, so nothing runs twice at once.
 let queue = Promise.resolve();
@@ -87,15 +103,17 @@ client.on(Events.InteractionCreate, async (i) => {
 
 async function preview(i) {
 	const values = Object.fromEntries(FIELDS.map((f) => [f.id, (i.fields.getTextInputValue(f.id) ?? "").trim()]));
-	drafts.set(i.user.id, values);
+	saveDraft(i.user.id, values);
 	const count = members().size;
 	const process = `**How it works:** the commish approves it → ${hours(config.discussionMs)} discussion thread in #Votes → ${hours(config.votingMs)} of 👍/👎 voting → passes with ${needed(FRACTIONS.vote, count)} of ${count} 👍 (2/3).`;
 	const message = {
 		content: say("preview", { process }),
-		embeds: [{ description: draftPost(values, fullName(i.user.id), Date.now()) }],
+		embeds: [{ description: draftPost(values, fullName(i.user.id), Date.now(), await nextRc()) }],
 		components: [row(button("submit", "Send to the commish", 3), button("edit", "Edit", 2), button("scrap", "Scrap it", 4))],
 	};
-	return i.isFromMessage() ? i.update(message) : i.reply({ ...message, flags: MessageFlags.Ephemeral });
+	// Edit swaps the preview in place; Revise from a sent-back DM leaves that DM alone.
+	const fromPreview = i.isFromMessage() && i.message.components[0]?.components.some((c) => c.customId === "kp:submit");
+	return fromPreview ? i.update(message) : i.reply({ ...message, flags: MessageFlags.Ephemeral });
 }
 
 const noteModal = (id, title, label, description) => ({ custom_id: `kp:${id}`, title, components: [{ type: 18, label, description, component: { type: 4, custom_id: "note", style: 2, max_length: 300 } }] });
@@ -105,8 +123,11 @@ async function onButton(i) {
 	if (action === "edit") return i.showModal(draftModal(drafts.get(i.user.id)));
 	if (action === "scrap") return i.update({ content: say("scrapped"), embeds: [], components: [] });
 	if (action === "submit") return submit(i);
+	if (action === "revise") return i.showModal(draftModal(readDraft(i.message.embeds[0].description)));
+	if (action === "revisefixed") return i.showModal(draftModal(applyFixes(readDraft(i.message.embeds[0].description), readFixes(i.message.embeds[1].description))[0]));
 	if (!commishes().has(i.user.id)) return i.reply(ephemeral(say("notCommish")));
 	if (action === "approve") return approve(i);
+	if (action === "discuss") return discuss(i);
 	if (action === "sendback") return i.showModal(noteModal("sendback", "Send back for edits", "What needs fixing?", "The proposer sees this."));
 	if (action === "veto") return i.showModal(noteModal("veto", "Veto", "Why the veto?", "The league sees this in the thread."));
 	if (action === "redraft") return redraft(i);
@@ -117,11 +138,28 @@ async function submit(i) {
 	const dm = {
 		content: say("commishDm", { proposer: `<@${i.user.id}>`, discussion: hours(config.discussionMs) }),
 		embeds: [{ description: draft }],
-		components: [row(button("approve", "Approve", 3), button("sendback", "Send back", 2))],
+		components: [row(button("approve", "Approve", 3), button("discuss", "Discuss", 1), button("sendback", "Send back", 2))],
 	};
 	const reached = (await Promise.all(commishes().map((c) => c.send(dm).then(() => 1, () => 0)))).reduce((a, b) => a + b, 0);
 	if (!reached) return i.reply(ephemeral("📪 Couldn't DM the commish. Tell them to open their DMs, then hit Send again."));
-	await i.update({ content: say("submitted"), embeds: [{ description: draft }], components: [] });
+	const receipt = await i.user.send({ content: say("receipt", { title: readPost(draft).title }), embeds: [{ description: draft }] }).then(() => "", () => " (Open your DMs so I can send you updates.)");
+	await i.update({ content: say("submitted") + receipt, embeds: [{ description: draft }], components: [] });
+}
+
+/** Opens a private #Votes thread with the proposer and the commish, with the draft on top, or reuses the open one. */
+async function discuss(i) {
+	await i.deferUpdate();
+	const draft = i.message.embeds[0].description;
+	const proposerId = proposerOf(i.message);
+	const thread = await locked(async () => {
+		const open = await findReview(readPost(draft).title);
+		const thread = open ?? (await (await votesChannel()).threads.create({ name: reviewName(readPost(draft).title), type: ChannelType.PrivateThread, invitable: false, autoArchiveDuration: 10080 }));
+		for (const id of [proposerId, ...commishes().keys()]) await thread.members.add(id);
+		const posted = open && (await open.messages.fetch({ limit: 50 })).some((m) => m.embeds[0]?.description === draft);
+		if (!posted) await thread.send({ content: say(open ? "revised" : "review", { proposer: `<@${proposerId}>`, commish: `<@${i.user.id}>` }), embeds: [{ description: draft }] });
+		return thread;
+	});
+	await i.editReply({ components: [row(button("approve", "Approve", 3), link(thread.url, "Discussion"), button("sendback", "Send back", 2))] });
 }
 
 /** Runs a commish action from a DM once, even if the button is clicked twice. */
@@ -138,26 +176,46 @@ const approve = (i) =>
 	once(i, async () => {
 		const draft = i.message.embeds[0].description;
 		const p = readPost(draft);
-		const proposerId = i.message.content.match(/<@(\d+)>/)[1];
-		const votes = await client.channels.fetch(config.votes);
-		const number = nextNumber([...(await votes.messages.fetch({ limit: 100 })).values()].map((m) => m.content));
+		const proposerId = proposerOf(i.message);
+		const votes = await votesChannel();
+		const number = await nextRc();
 		const opens = Date.now() + config.discussionMs;
 		const status = say("discussionStatus", { opens: when(opens), needed: needed(FRACTIONS.vote, members().size) });
 		const post = await votes.send({ content: numbered(draft, number, status, Date.now()), allowedMentions: { parse: ["everyone"], users: [proposerId] } });
 		const thread = await post.startThread({ name: `Discuss ${rc(number)}`, autoArchiveDuration: 10080 });
 		await thread.send([say("debate", { opens: when(opens) }), i.user.id === proposerId && say("selfApproved")].filter(Boolean).join("\n"));
-		drafts.delete(proposerId);
+		saveDraft(proposerId, null);
 		await i.editReply({ content: `✅ Approved by <@${i.user.id}> as ${post.url}`, components: [] });
+		await safely("close review", async () => {
+			const review = await findReview(p.title);
+			await review?.send(`✅ Approved as ${rc(number)}: ${post.url}`);
+			await review?.edit({ archived: true, locked: true });
+		});
 	});
 
-const sendBack = (i, note) =>
-	once(i, async () => {
-		const p = readPost(i.message.embeds[0].description);
-		const proposerId = i.message.content.match(/<@(\d+)>/)[1];
+/** Sends a draft back with the commish's note, the proofreader's typo fixes, and Revise buttons that reopen it from the DM. */
+async function sendBack(i, note) {
+	let draft;
+	await once(i, async () => {
+		draft = i.message.embeds[0].description;
 		await i.editReply({ content: `↩️ Sent back by <@${i.user.id}>: ${note}`, components: [] });
-		const sent = await client.users.send(proposerId, say("sentback", { title: p.title, note })).then(() => true, () => false);
-		if (!sent) await i.followUp(ephemeral(`📪 Couldn't DM <@${proposerId}>. Tell them yourself.`));
 	});
+	if (!draft) return; // a double click
+	const p = readPost(draft);
+	const proposerId = proposerOf(i.message);
+	await safely("review note", async () => (await findReview(p.title))?.send(`↩️ <@${i.user.id}> sent it back: ${note}`));
+	const fixes = config.llm.apiKey ? ((await safely("proofread", () => proofread({ values: readDraft(draft), ...config.llm }))) ?? []) : [];
+	const embeds = [{ description: draft }, ...(fixes.length ? [{ title: "✏️ Suggested fixes", description: fixList(fixes) }] : [])];
+	const sent = await client.users
+		.send(proposerId, {
+			content: [say("sentback", { title: p.title, note }), fixes.length && say("typos")].filter(Boolean).join("\n"),
+			embeds,
+			components: [row(button("revise", "Revise", 1), ...(fixes.length ? [button("revisefixed", "Revise with fixes", 3)] : []))],
+		})
+		.then(() => true, () => false);
+	await i.editReply({ embeds });
+	if (!sent) await i.followUp(ephemeral(`📪 Couldn't DM <@${proposerId}>. Tell them yourself.`));
+}
 
 /** After a vote passes: the commish vetoes, which opens a 3/4 override vote on the same post. */
 const veto = (i, note) =>
@@ -290,7 +348,7 @@ async function checkSetup() {
 	const me = await guild.members.fetchMe();
 	const basics = ["ViewChannel", "SendMessages", "ReadMessageHistory"];
 	const checks = [
-		[config.votes, [...basics, "MentionEveryone", "AddReactions", "ManageMessages", "CreatePublicThreads", "SendMessagesInThreads", "ManageThreads"]],
+		[config.votes, [...basics, "MentionEveryone", "AddReactions", "ManageMessages", "CreatePublicThreads", "CreatePrivateThreads", "SendMessagesInThreads", "ManageThreads"]],
 		[config.history, basics],
 		[config.constitution, basics],
 	];

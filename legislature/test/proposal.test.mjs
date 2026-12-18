@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { lines, say } from "../src/copy.mjs";
-import { draftAmendment } from "../src/amend.mjs";
-import { FIELDS, FRACTIONS, draftModal, draftPost, historyLine, lineDiff, needed, nextNumber, nextStep, numbered, overridePost, readPost, resultPost, shortNames, tally, vetoPost, withStatus } from "../src/proposal.mjs";
+import { draftAmendment, proofread } from "../src/amend.mjs";
+import { FIELDS, FRACTIONS, applyFixes, draftModal, draftPost, fixList, historyLine, lineDiff, needed, nextNumber, nextStep, numbered, overridePost, readDraft, readFixes, readPost, resultPost, shortNames, tally, vetoPost, withStatus } from "../src/proposal.mjs";
 
 const HOUR = 3_600_000;
 const DEC_18 = Date.UTC(2026, 11, 18, 17);
@@ -21,9 +21,10 @@ test("modal fits Discord's limits and prefills revisions", () => {
 });
 
 test("posts follow the league's #Votes format through every state", () => {
-	const draft = draftPost(bill, "Casey Cole", DEC_18);
-	assert.equal(draft.split("\n").slice(0, 4).join("|"), "@everyone|RC ??? - Switch to FAAB|Casey Cole|12/18/26");
-	assert.deepEqual(readPost(draft), { number: null, title: "Switch to FAAB", proposer: "Casey Cole", result: null, state: null, deadline: null });
+	const draft = draftPost(bill, "Casey Cole", DEC_18, 28);
+	assert.equal(draft.split("\n").slice(0, 4).join("|"), "@everyone|RC 028 - Switch to FAAB|Casey Cole|12/18/26", "numbered as the next RC");
+	assert.deepEqual(readPost(draft), { number: 28, title: "Switch to FAAB", proposer: "Casey Cole", result: null, state: null, deadline: null });
+	assert.match(numbered(draft.replace("RC 028", "RC ???"), 29, "x", DEC_18), /^RC 029 - /m, "DMs sent before numbering still approve");
 
 	const post = numbered(draft, 29, "💬 Discuss in the thread. Voting opens <t:1000:R>. Needs 8 👍 (2/3).", DEC_18 + 2 * 24 * HOUR);
 	assert.match(post, /^@everyone\nRC 029 - Switch to FAAB\nCasey Cole\n12\/20\/26\n/);
@@ -55,7 +56,7 @@ test("a maxed-out post through veto and override stays under 2,000 characters", 
 	const names = Object.fromEntries(league.map((id, n) => [id, ["Alex Avery", "Blake Brooks", "Casey Cole", "Drew Dalton", "Eli Evans", "Frankie Ford", "Ryan Gray", "Ryan Hart", "Jamie Irwin", "Jordan Jones", "Kelly King", "Logan Lee"][n]]));
 	const short = shortNames(names);
 	const name = (id) => short[id];
-	const post = numbered(draftPost(long, "Kelly King", DEC_18), 999, "x", DEC_18);
+	const post = numbered(draftPost(long, "Kelly King", DEC_18, 999), 999, "x", DEC_18);
 	const passed = resultPost(post, tally({ yes: league.slice(0, 8), no: league.slice(8, 10), members: league, fraction: FRACTIONS.vote, name }));
 	const vetoed = vetoPost(passed, "🚫 Vetoed by the commish.\n🗳️ Override vote open until <t:1797612948:f>. React 👍 to overrule, 👎 to uphold. Needs 9 👍 (3/4).");
 	const settled = overridePost(vetoed, tally({ yes: league.slice(0, 6), no: league.slice(6, 10), members: league, fraction: FRACTIONS.override, name }));
@@ -131,6 +132,41 @@ test("amendments land on the part they rewrite, whatever number the model quotes
 	});
 	const out = await draftAmendment({ parts, post: "RC 031 - Shorten the trade deadline", apiKey: "k", model: "z-ai/glm-5.3:free, nvidia/nemotron-3.5-super-vl:free", baseUrl: "https://openrouter.ai/api/v1" });
 	assert.deepEqual(out, { summary: "Deadline moves to Week 10.", edits: [{ id: "b", content: reply.edits[0].content }] });
+});
+
+test("a draft reopens from any message that holds it", () => {
+	assert.deepEqual(readDraft(draftPost(bill, "Casey Cole", DEC_18, 29)), bill);
+	const noWhy = { ...bill, why: "", change: "Line one.\n\nLine two." };
+	assert.deepEqual(readDraft(draftPost(noWhy, "<@1>", DEC_18, 29)), noWhy);
+	assert.deepEqual(readDraft(draftPost(bill, "x", DEC_18, 29).replace("RC 029", "RC ???")), bill, "DMs sent before numbering");
+});
+
+test("typo fixes apply where they match, survive a round trip through the DM, and respect the form", () => {
+	const draft = { ...bill, change: "Waivers become blind FAAB bids with a $200 budjet. Ties go to teh worst record." };
+	const [fixed, applied] = applyFixes(draft, [
+		{ from: "$200 budjet", to: "$200 budget" },
+		{ from: "teh worst", to: "the worst" },
+		{ from: "not in the draft", to: "anything" },
+		{ from: "Switch", to: "Switch" },
+		null,
+		{ from: "FAAB", to: 5 },
+		{ from: "2027 season", to: "x".repeat(101) },
+	]);
+	assert.equal(fixed.change, "Waivers become blind FAAB bids with a $200 budget. Ties go to the worst record.", "$ in a fix stays literal");
+	assert.equal(fixed.effective, bill.effective, "a fix can't push a field past its limit");
+	assert.equal(applied.length, 2);
+	const tricky = [...applied, { from: 'say "hi" \\ → there', to: "ok" }];
+	assert.deepEqual(readFixes(fixList(tricky)), tricky);
+	assert.equal(fixList(applied), '"$200 budjet" → "$200 budget"\n"teh worst" → "the worst"');
+});
+
+test("proofreading keeps only fixes that apply, and gives up fast", async (t) => {
+	t.mock.method(globalThis, "fetch", async (url, init) => {
+		assert.match(JSON.parse(init.body).messages[1].content, /^Title: Switch to FAAB\n\nThe rule: /);
+		const fixes = [{ from: "blind FAAB", to: "blind-FAAB" }, { from: "nowhere", to: "here" }];
+		return { ok: true, json: async () => ({ choices: [{ message: { content: JSON.stringify({ fixes }) } }] }) };
+	});
+	assert.deepEqual(await proofread({ values: bill, apiKey: "k", model: "m", baseUrl: "https://x" }), [{ from: "blind FAAB", to: "blind-FAAB" }]);
 });
 
 test("copy fills every placeholder", () => {

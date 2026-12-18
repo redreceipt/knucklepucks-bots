@@ -40,14 +40,46 @@ export const draftModal = (values = {}) => ({
 	})),
 });
 
-/** The post without a number or status, as the proposer previews it and the commish reviews it. `proposer` is a name or mention. */
-export const draftPost = (v, proposer, now) =>
-	["@everyone", `RC ??? - ${v.title}`, proposer, date(now), "", v.change, ...(v.why ? ["", `Why: ${v.why}`] : []), "", `Takes effect: ${v.effective}`].join("\n");
+/** The post without a status, as the proposer previews it and the commish reviews it, numbered as the next RC. `proposer` is a name or mention. */
+export const draftPost = (v, proposer, now, number) =>
+	["@everyone", `${rc(number)} - ${v.title}`, proposer, date(now), "", v.change, ...(v.why ? ["", `Why: ${v.why}`] : []), "", `Takes effect: ${v.effective}`].join("\n");
 
-/** The approved post: numbered, dated today, with a status. */
+const splitLast = (text, separator) => {
+	const at = text.lastIndexOf(separator);
+	return at < 0 ? [text] : [text.slice(0, at), text.slice(at + separator.length)];
+};
+
+/** The form answers back out of a draft post, so a draft in any message (a DM, the preview) can be reopened. */
+export function readDraft(post) {
+	const [rest, effective = ""] = splitLast(post.split("\n").slice(5).join("\n"), "\n\nTakes effect: ");
+	const [change, why = ""] = splitLast(rest, "\n\nWhy: ");
+	return { title: readPost(post).title, change, why, effective };
+}
+
+/** Applies proofreading fixes ({ from, to }) to form answers, each at its first match, within the form's limits. Returns [values, the fixes that applied]. */
+export function applyFixes(values, fixes) {
+	const out = { ...values };
+	const applied = [];
+	for (const { from, to } of fixes.slice(0, 12).map(Object)) {
+		if (typeof from !== "string" || typeof to !== "string" || !from || from === to || from.length > 150 || to.length > 150) continue;
+		const field = FIELDS.find((f) => out[f.id]?.includes(from));
+		const fixed = field && out[field.id].replace(from, () => to);
+		if (!field || fixed.length > field.max) continue;
+		out[field.id] = fixed;
+		applied.push({ from, to });
+	}
+	return [out, applied];
+}
+
+/** Fixes as the proposer reads them, one per line: "teh rule" → "the rule". readFixes parses them back. */
+export const fixList = (fixes) => fixes.map((f) => `${JSON.stringify(f.from)} → ${JSON.stringify(f.to)}`).join("\n");
+const QUOTED = String.raw`"(?:[^"\\]|\\.)*"`;
+export const readFixes = (text) => [...text.matchAll(new RegExp(`^(${QUOTED}) → (${QUOTED})$`, "gm"))].map(([, from, to]) => ({ from: JSON.parse(from), to: JSON.parse(to) }));
+
+/** The approved post: numbered (again, in case another RC went up since the draft), dated today, with a status. */
 export function numbered(draft, number, status, now) {
 	const lines = draft.split("\n");
-	lines[1] = lines[1].replace("RC ???", rc(number));
+	lines[1] = lines[1].replace(/^RC (\d+|\?\?\?)/, rc(number));
 	lines[3] = date(now);
 	return `${lines.join("\n")}\n\n${status}`;
 }
