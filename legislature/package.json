@@ -1,0 +1,16 @@
+{
+  "name": "knucklepucks-legislature",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/bot.mjs",
+    "dev": "node --env-file=.env src/bot.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "discord.js": "^14.28.1"
+  }
+}

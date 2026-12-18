@@ -1,0 +1,16 @@
+# sudo cp legislature.service /etc/systemd/system/ && sudo systemctl enable --now legislature
+[Unit]
+Description=Knucklepucks Legislature Discord bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=exedev
+WorkingDirectory=/home/exedev/knucklepucks-bots/legislature
+EnvironmentFile=/home/exedev/knucklepucks-bots/legislature/.env
+ExecStart=/usr/bin/node src/bot.mjs
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

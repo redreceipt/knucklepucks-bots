@@ -1,0 +1,16 @@
+# sudo cp svp.service /etc/systemd/system/ && sudo systemctl enable --now svp
+[Unit]
+Description=SVP fantasy football Discord bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=exedev
+WorkingDirectory=/home/exedev/knucklepucks-bots/svp
+EnvironmentFile=/home/exedev/knucklepucks-bots/svp/.env
+ExecStart=/usr/bin/node bot.mjs
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
