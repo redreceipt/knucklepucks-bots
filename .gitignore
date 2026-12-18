@@ -6,3 +6,4 @@ channels.json
 *.bak
 amendments.jsonl
 drafts.json*
+jobs.json*

@@ -10,7 +10,7 @@ A bare-bones Discord bot for the league's rule-change process (Constitution, Art
 6. **Veto:** when a vote passes, the commish's DM has a **Veto** button. A veto reopens the thread and runs a 24h override vote on the same post that needs 3/4 (9). The result is recorded as `Vetoed, Upheld` or `Vetoed, Overruled`.
 7. **Constitution:** for passed rules (and overruled vetoes), a free LLM drafts the amendment and the bot applies it, then DMs the commish a one-line summary. Every edit is first logged in `amendments.jsonl` on the server (never committed), with the full text before and after. A veto reverts that rule's edits from the log, but won't overwrite a message that changed since. If drafting fails, the DM has a **Try again** button.
 
-There's no database. State lives in the #Votes posts, and the bot checks them every minute, so restarts are safe. Before approval, a draft lives in the commish's DM, the proposer's copy, and `drafts.json` on the server (never committed), so a restart never loses one.
+There's no database. State lives in the #Votes posts, and the bot checks them every minute, so restarts are safe. Before approval, a draft lives in the commish's DM, the proposer's copy, and `drafts.json` on the server. LLM work (Constitution drafts, typo checks) stays in `jobs.json` until it's done, so a restart finishes it. Neither file is committed.
 
 ## Setup
 

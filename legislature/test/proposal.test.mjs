@@ -199,3 +199,27 @@ test("every Constitution edit is logged, and a veto reverts only what's unchange
 	assert.equal((await readLog(file)).length, 4, "the revert is logged too");
 	await rm(dir, { recursive: true });
 });
+
+test("drafts and slow work survive a restart", async () => {
+	const { jobs, storedMap } = await import("../src/store.mjs");
+	const { mkdtemp, rm } = await import("node:fs/promises");
+	const dir = await mkdtemp(`${(await import("node:os")).tmpdir()}/kp-`);
+	const drafts = storedMap(`${dir}/drafts.json`);
+	drafts.set("1", bill);
+	drafts.save();
+	assert.deepEqual(storedMap(`${dir}/drafts.json`).get("1"), bill);
+
+	const file = `${dir}/jobs.json`;
+	const dying = jobs(file, { typos: () => new Promise(() => {}) }, assert.fail); // the process dies mid-call
+	dying.start("typos:9", "typos", { dm: ["c", "m"] });
+	assert.equal(dying.start("typos:9", "typos", {}), undefined, "a job in flight isn't started twice");
+	const ran = [];
+	await jobs(file, { typos: async (args) => ran.push(args) }, assert.fail).resume(); // the next process
+	assert.deepEqual(ran, [{ dm: ["c", "m"] }]);
+	assert.equal(storedMap(file).size, 0, "finished jobs are removed");
+
+	const failed = [];
+	await jobs(file, { amend: async () => { throw new Error("LLM 429"); } }, (id) => failed.push(id)).start("amend:7", "amend", []);
+	assert.deepEqual([failed, storedMap(file).size], [["amend:7"], 0], "a failed job is reported and removed, not retried forever");
+	await rm(dir, { recursive: true });
+});

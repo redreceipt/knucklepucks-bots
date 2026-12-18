@@ -1,13 +1,14 @@
 // /proposal → commish discusses it privately, then approves or sends it back → #Votes post + "Discuss RC 0NN" thread → 👍/👎 vote → result in #Votes,
 // the thread, and The-History-Book → the LLM amends the Constitution (every edit logged on disk) → commish may veto (3/4 override vote).
 // No database: each proposal's state lives in its #Votes post; votes are reactions on it. Before approval, every copy of
-// a draft lives in a message (the commish's DM, the proposer's receipt, the review thread) and in drafts.json.
+// a draft lives in a message (the commish's DM, the proposer's receipt, the review thread) and in drafts.json. Slow LLM
+// work is saved in jobs.json until it's done, so a restart finishes it.
 
-import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { ChannelType, Client, Events, GatewayIntentBits, MessageFlags } from "discord.js";
 import { draftAmendment, proofread } from "./amend.mjs";
 import { amend, revert } from "./constitution.mjs";
 import { say } from "./copy.mjs";
+import { jobs, storedMap } from "./store.mjs";
 import { FIELDS, FRACTIONS, applyFixes, draftModal, draftPost, fixList, historyLine, needed, nextNumber, nextStep, numbered, overridePost, rc, readDraft, readFixes, readPost, resultPost, shortNames, tally, vetoPost, when, withStatus, year } from "./proposal.mjs";
 
 const env = process.env;
@@ -33,13 +34,10 @@ const shortName = (id) => short[id] ?? `<@${id}>`;
 
 // Message Content lets the bot read posts it didn't write: the commish's old RC posts and Constitution.
 const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMembers, GatewayIntentBits.MessageContent] });
-// User id → last form answers, so /proposal and Edit come back prefilled, even after a restart.
-const DRAFTS = "drafts.json";
-const drafts = new Map(Object.entries((() => { try { return JSON.parse(readFileSync(DRAFTS, "utf8")); } catch { return {}; } })()));
+const drafts = storedMap("drafts.json"); // user id → last form answers, so /proposal and Edit come back prefilled
 function saveDraft(id, values) {
 	values ? drafts.set(id, values) : drafts.delete(id);
-	writeFileSync(`${DRAFTS}.tmp`, JSON.stringify(Object.fromEntries(drafts)));
-	renameSync(`${DRAFTS}.tmp`, DRAFTS);
+	drafts.save();
 }
 const handled = new Set(); // commish DMs already acted on, against double clicks
 let guild;
@@ -53,6 +51,8 @@ const noPings = { parse: [] };
 const safely = (label, fn) => Promise.resolve().then(fn).catch((err) => console.error(`${label} failed:`, err));
 const threadOf = (m) => client.channels.fetch(m.id).catch(() => null); // a message's thread shares its id
 const vars = (p, extra) => ({ rc: rc(p.number), ...extra });
+const fetchMessage = async (channelId, messageId) => (await client.channels.fetch(channelId)).messages.fetch(messageId);
+const fetchUrl = (text) => fetchMessage(...text.match(/channels\/\d+\/(\d+)\/(\d+)/).slice(1)); // the first message link in `text`
 const proposerOf = (dm) => dm.content.match(/<@(\d+)>/)[1]; // the commish DM mentions the proposer first
 const votesChannel = () => client.channels.fetch(config.votes);
 const nextRc = async () => nextNumber([...(await (await votesChannel()).messages.fetch({ limit: 100 })).values()].map((m) => m.content));
@@ -81,6 +81,7 @@ client.once(Events.ClientReady, async () => {
 	await guild.members.fetch();
 	await guild.commands.set([{ name: "proposal", description: "Propose a rule change. I'll walk you through it." }]);
 	await checkSetup();
+	work.resume();
 	console.log(`${client.user.tag} is in session.`);
 	const sweepNow = () => locked(sweep).catch((err) => console.error("sweep failed:", err));
 	sweepNow();
@@ -193,35 +194,23 @@ const approve = (i) =>
 		});
 	});
 
-/** Sends a draft back with the commish's note, the proofreader's typo fixes, and Revise buttons that reopen it from the DM. */
-async function sendBack(i, note) {
-	let draft;
-	await once(i, async () => {
-		draft = i.message.embeds[0].description;
+/** Sends a draft back with the commish's note and a Revise button that reopens it from the DM; the proofreader adds typo fixes after. */
+const sendBack = (i, note) =>
+	once(i, async () => {
+		const draft = i.message.embeds[0].description;
+		const p = readPost(draft);
+		const proposerId = proposerOf(i.message);
+		const dm = await client.users.send(proposerId, { content: say("sentback", { title: p.title, note }), embeds: [{ description: draft }], components: [row(button("revise", "Revise", 1))] }).catch(() => null);
 		await i.editReply({ content: `↩️ Sent back by <@${i.user.id}>: ${note}`, components: [] });
+		if (!dm) await i.followUp(ephemeral(`📪 Couldn't DM <@${proposerId}>. Tell them yourself.`));
+		else if (config.llm.apiKey) work.start(`typos:${dm.id}`, "typos", { dm: [dm.channelId, dm.id], commish: [i.message.channelId, i.message.id] });
+		await safely("review note", async () => (await findReview(p.title))?.send(`↩️ <@${i.user.id}> sent it back: ${note}`));
 	});
-	if (!draft) return; // a double click
-	const p = readPost(draft);
-	const proposerId = proposerOf(i.message);
-	await safely("review note", async () => (await findReview(p.title))?.send(`↩️ <@${i.user.id}> sent it back: ${note}`));
-	const fixes = config.llm.apiKey ? ((await safely("proofread", () => proofread({ values: readDraft(draft), ...config.llm }))) ?? []) : [];
-	const embeds = [{ description: draft }, ...(fixes.length ? [{ title: "✏️ Suggested fixes", description: fixList(fixes) }] : [])];
-	const sent = await client.users
-		.send(proposerId, {
-			content: [say("sentback", { title: p.title, note }), fixes.length && say("typos")].filter(Boolean).join("\n"),
-			embeds,
-			components: [row(button("revise", "Revise", 1), ...(fixes.length ? [button("revisefixed", "Revise with fixes", 3)] : []))],
-		})
-		.then(() => true, () => false);
-	await i.editReply({ embeds });
-	if (!sent) await i.followUp(ephemeral(`📪 Couldn't DM <@${proposerId}>. Tell them yourself.`));
-}
 
 /** After a vote passes: the commish vetoes, which opens a 3/4 override vote on the same post. */
 const veto = (i, note) =>
 	once(i, async () => {
-		const [, channelId, messageId] = i.message.content.match(/channels\/\d+\/(\d+)\/(\d+)/);
-		const m = await (await client.channels.fetch(channelId)).messages.fetch(messageId);
+		const m = await fetchUrl(i.message.content);
 		const p = readPost(m.content);
 		if (p.result !== "Passed") return i.editReply({ content: `${i.message.content}\n(${rc(p.number)} is already settled.)`, components: [] });
 		const closes = Date.now() + config.votingMs;
@@ -242,10 +231,9 @@ const veto = (i, note) =>
 /** The commish's Try again after a failed Constitution draft. */
 const redraft = (i) =>
 	once(i, async () => {
-		const [, channelId, messageId] = i.message.content.match(/channels\/\d+\/(\d+)\/(\d+)/);
-		const m = await (await client.channels.fetch(channelId)).messages.fetch(messageId);
+		const m = await fetchUrl(i.message.content);
 		await i.editReply({ content: `${i.message.content}\n🔁 Trying again…`, components: [] });
-		safely("amendment", () => amendConstitution(m, readPost(m.content))); // not awaited, as after a vote
+		amendLater(m);
 	});
 
 /** Every minute: move each live proposal in #Votes along once its deadline passes. */
@@ -272,18 +260,18 @@ const steps = {
 	async closeVoting(m, p) {
 		const t = await count(m, FRACTIONS.vote);
 		await m.edit({ content: resultPost(m.content, t), allowedMentions: noPings }); // the commit point: never closes twice
+		if (t.passed) amendLater(m); // saved at once, so a restart from here on still amends
 		await settle(m, p, t, t.passed ? "passed" : "failed", t.passed ? "Passed" : "Rejected");
 		if (!t.passed) return dmCommish(say("todoFailed", vars(p, { tally: t.text, link: m.url })));
 		await dmCommish({ content: say("todoPassed", vars(p, { tally: t.text, link: m.url })), components: [row(button("veto", "Veto", 4))] });
-		safely("amendment", () => amendConstitution(m, p)); // not awaited: free models can take minutes, and the queue shouldn't wait
 	},
 
 	async closeOverride(m, p) {
 		const t = await count(m, FRACTIONS.override);
 		await m.edit({ content: overridePost(m.content, t), allowedMentions: noPings });
+		if (t.passed) amendLater(m);
 		await settle(m, p, t, t.passed ? "overruled" : "upheld", `Vetoed, ${t.passed ? "Overruled" : "Upheld"}`);
 		await dmCommish(say(t.passed ? "todoOverruled" : "todoUpheld", vars(p, { tally: t.text, link: m.url })));
-		if (t.passed) safely("amendment", () => amendConstitution(m, p));
 	},
 };
 
@@ -317,6 +305,30 @@ async function setHistory(p, result) {
 	return book.send({ content: line, allowedMentions: noPings });
 }
 
+// LLM work, which can take minutes on free models: it runs outside the queue and stays in jobs.json until it ends.
+const work = jobs(
+	"jobs.json",
+	{
+		amend: async ([channelId, messageId]) => {
+			const m = await fetchMessage(channelId, messageId);
+			await amendConstitution(m, readPost(m.content));
+		},
+		/** Adds the proofreader's fixes to a sent-back DM, with Revise with fixes, and to the commish's copy. */
+		typos: async ({ dm, commish }) => {
+			const message = await fetchMessage(...dm);
+			if (message.embeds.length > 1) return; // done before a restart
+			const draft = message.embeds[0].description;
+			const fixes = await proofread({ values: readDraft(draft), ...config.llm });
+			if (!fixes.length) return;
+			const embeds = [{ description: draft }, { title: "✏️ Suggested fixes", description: fixList(fixes) }];
+			await message.edit({ content: `${message.content}\n${say("typos")}`, embeds, components: [row(button("revise", "Revise", 1), button("revisefixed", "Revise with fixes", 3))] });
+			await (await fetchMessage(...commish)).edit({ embeds });
+		},
+	},
+	(id, err) => console.error(`${id} failed:`, err),
+);
+const amendLater = (m) => work.start(`amend:${m.id}`, "amend", [m.channelId, m.id]);
+
 /** Has the model draft the Constitution change and applies it. Every edit is logged on disk with the text it replaced. */
 async function amendConstitution(m, p) {
 	if (!config.constitution || !config.llm.apiKey) return;
@@ -345,11 +357,7 @@ async function amendConstitution(m, p) {
 
 /** A veto undoes the Constitution edits its vote made, from the log. */
 async function revertAmendments(p) {
-	const fetchMessage = async (url) => {
-		const [, channelId, messageId] = url.match(/channels\/\d+\/(\d+)\/(\d+)/);
-		return (await client.channels.fetch(channelId)).messages.fetch(messageId);
-	};
-	const changed = await revert(fetchMessage, p.number, `${rc(p.number)} was vetoed`);
+	const changed = await revert(fetchUrl, p.number, `${rc(p.number)} was vetoed`);
 	if (changed.length) await dmCommish(`⚠️ ${rc(p.number)} was vetoed, but these Constitution messages changed since I edited them, so I left them alone: ${changed.join(" ")}`);
 }
 
