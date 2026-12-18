@@ -239,6 +239,15 @@ const veto = (i, note) =>
 		await i.editReply({ content: `🚫 Vetoed by <@${i.user.id}>: ${note}\nOverride vote open until ${when(closes, "f")}: ${m.url}`, components: [] });
 	});
 
+/** The commish's Try again after a failed Constitution draft. */
+const redraft = (i) =>
+	once(i, async () => {
+		const [, channelId, messageId] = i.message.content.match(/channels\/\d+\/(\d+)\/(\d+)/);
+		const m = await (await client.channels.fetch(channelId)).messages.fetch(messageId);
+		await i.editReply({ content: `${i.message.content}\n🔁 Trying again…`, components: [] });
+		safely("amendment", () => amendConstitution(m, readPost(m.content))); // not awaited, as after a vote
+	});
+
 /** Every minute: move each live proposal in #Votes along once its deadline passes. */
 async function sweep() {
 	const votes = await client.channels.fetch(config.votes);
