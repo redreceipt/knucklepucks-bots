@@ -139,3 +139,24 @@ test("copy fills every placeholder", () => {
 		for (let n = 0; n < 20; n++) assert.doesNotMatch(say(kind, vars), /[{}]/, kind);
 	}
 });
+
+test("auto-amendments are logged and undo restores the replaced text", async () => {
+	const { amend, appliedDm, undo, LOG } = await import("../src/constitution.mjs");
+	const log = { name: LOG, archived: true, sent: [], setArchived: async (v) => (log.archived = v), send: async (x) => log.sent.push(x) };
+	const channel = { threads: { fetchActive: async () => ({ threads: [] }), fetchArchived: async () => ({ threads: [log] }) } };
+	const target = { content: "**Article II**\n- Bench - 14", url: "https://discord.com/channels/1/2/3", channel, edit: async ({ content }) => (target.content = content) };
+	const before = await amend(target, "**Article II**\n- Bench - 12", "**RC 029 · Drop two bench spots** (Passed)");
+	assert.equal(target.content, "**Article II**\n- Bench - 12");
+	assert.equal(log.archived, false, "an archived log is reopened");
+	assert.match(log.sent[0].embeds[0].description, /- - Bench - 14\n\+ - Bench - 12/);
+
+	const copy = { ...appliedDm(target, before, target.content, "📜 Applied to the Constitution for RC 029: bench"), edit: async () => {} };
+	assert.equal(copy.embeds[0].title, "Article II");
+	assert.equal(copy.components[0].components[0].custom_id, "kp:undo");
+	let marked;
+	const client = { channels: { fetch: async () => ({ messages: { fetch: async () => target } }) } };
+	await undo(client, copy, "↩️ RC 029 was vetoed", (payload) => (marked = payload));
+	assert.equal(target.content, "**Article II**\n- Bench - 14", "the original text, markdown and all");
+	assert.equal(log.sent.length, 2, "the undo is logged too");
+	assert.deepEqual(marked, { content: "📜 Applied to the Constitution for RC 029: bench\n↩️ RC 029 was vetoed", components: [] });
+});

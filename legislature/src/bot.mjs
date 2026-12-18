@@ -1,11 +1,12 @@
 // /proposal → commish approves or sends back → #Votes post + "Discuss RC 0NN" thread → 👍/👎 vote → result in #Votes,
-// the thread, and The-History-Book → commish may veto (3/4 override vote) → LLM-drafted Constitution changes to apply.
+// the thread, and The-History-Book → the LLM amends the Constitution (logged, undoable) → commish may veto (3/4 override vote).
 // No database: each proposal's state lives in its #Votes post; votes are reactions on it.
 
 import { Client, Events, GatewayIntentBits, MessageFlags } from "discord.js";
 import { draftAmendment } from "./amend.mjs";
+import { amend, appliedDm, undo } from "./constitution.mjs";
 import { say } from "./copy.mjs";
-import { FIELDS, FRACTIONS, draftModal, draftPost, historyLine, lineDiff, needed, nextNumber, nextStep, numbered, overridePost, rc, readPost, resultPost, shortNames, tally, vetoPost, when, withStatus, year } from "./proposal.mjs";
+import { FIELDS, FRACTIONS, draftModal, draftPost, historyLine, needed, nextNumber, nextStep, numbered, overridePost, rc, readPost, resultPost, shortNames, tally, vetoPost, when, withStatus, year } from "./proposal.mjs";
 
 const env = process.env;
 const required = (key) => env[key] || (console.error(`Missing ${key}; see .env.example`), process.exit(1));
@@ -108,9 +109,8 @@ async function onButton(i) {
 	if (action === "approve") return approve(i);
 	if (action === "sendback") return i.showModal(noteModal("sendback", "Send back for edits", "What needs fixing?", "The proposer sees this."));
 	if (action === "veto") return i.showModal(noteModal("veto", "Veto", "Why the veto?", "The league sees this in the thread."));
-	if (action === "apply") return applyAmendment(i);
+	if (action === "undo") return once(i, () => undo(client, i.message, `↩️ Undone by <@${i.user.id}>`, (payload) => i.editReply(payload)));
 	if (action === "redraft") return redraft(i);
-	if (action === "skip") return i.update({ content: `${i.message.content}\n⏭️ Skipped.`, components: [] });
 }
 
 async function submit(i) {
@@ -173,6 +173,7 @@ const veto = (i, note) =>
 		await m.react(NO);
 		await m.edit({ content: vetoPost(m.content, say("overrideStatus", { closes: when(closes, "f"), needed: need })), allowedMentions: noPings });
 		await safely("history book", () => setHistory(p, "Vetoed"));
+		await safely("revert amendments", () => revertAmendments(p));
 		await safely("reopen thread", async () => {
 			const thread = await threadOf(m);
 			await thread.edit({ archived: false, locked: false });
@@ -208,7 +209,7 @@ const steps = {
 		await settle(m, p, t, t.passed ? "passed" : "failed", t.passed ? "Passed" : "Rejected");
 		if (!t.passed) return dmCommish(say("todoFailed", vars(p, { tally: t.text, link: m.url })));
 		await dmCommish({ content: say("todoPassed", vars(p, { tally: t.text, link: m.url })), components: [row(button("veto", "Veto", 4))] });
-		safely("amendment", () => proposeAmendment(m, p)); // not awaited: free models can take minutes, and the queue shouldn't wait
+		safely("amendment", () => amendConstitution(m, p)); // not awaited: free models can take minutes, and the queue shouldn't wait
 	},
 
 	async closeOverride(m, p) {
@@ -216,7 +217,7 @@ const steps = {
 		await m.edit({ content: overridePost(m.content, t), allowedMentions: noPings });
 		await settle(m, p, t, t.passed ? "overruled" : "upheld", `Vetoed, ${t.passed ? "Overruled" : "Upheld"}`);
 		await dmCommish(say(t.passed ? "todoOverruled" : "todoUpheld", vars(p, { tally: t.text, link: m.url })));
-		if (t.passed) safely("amendment", () => proposeAmendment(m, p));
+		if (t.passed) safely("amendment", () => amendConstitution(m, p));
 	},
 };
 
@@ -250,50 +251,40 @@ async function setHistory(p, result) {
 	return book.send({ content: line, allowedMentions: noPings });
 }
 
-/** Has the model draft the Constitution change, then DMs the commish one reviewable edit per message. */
-async function proposeAmendment(m, p) {
+/** Has the model draft the Constitution change and applies it: logged in the Amendment Log, with an Undo for the commish. */
+async function amendConstitution(m, p) {
 	if (!config.constitution || !config.llm.apiKey) return;
 	const channel = await client.channels.fetch(config.constitution);
 	const messages = [...(await channel.messages.fetch({ limit: 100 })).values()].reverse();
 	try {
 		if (!messages.some((x) => x.content)) throw new Error("the Constitution came back empty; is Message Content Intent on?");
 		const { summary, edits } = await draftAmendment({ parts: messages.map((x) => ({ id: x.id, content: x.content })), post: m.content, ...config.llm });
-		if (!edits.length) return dmCommish(`📜 ${rc(p.number)}: I don't think the Constitution needs a change. ${summary}`);
-		await dmCommish(`📜 Constitution changes for ${rc(p.number)}: ${summary}`);
-		for (const edit of edits) await dmCommish(amendmentMessage(messages.find((x) => x.id === edit.id), edit.content));
+		const { result } = readPost((await m.fetch()).content);
+		if (result !== "Passed" && result !== "Vetoed, Overruled") return; // vetoed while the model was drafting
+		if (!edits.length) return dmCommish(`📜 ${rc(p.number)}: no Constitution change needed. ${summary}`);
+		for (const edit of edits) {
+			const target = messages.find((x) => x.id === edit.id);
+			if (target.author.id !== client.user.id) {
+				await dmCommish({ content: `📜 ${rc(p.number)}: I can only edit messages I posted, so paste this into ${target.url}`, embeds: [{ description: `\`\`\`\n${edit.content}\n\`\`\`` }] });
+				continue;
+			}
+			const before = await amend(target, edit.content, `**${rc(p.number)} · ${p.title}** (${result}) ${m.url}`);
+			await dmCommish(appliedDm(target, before, edit.content, `📜 Applied to the Constitution for ${rc(p.number)}: ${summary}`));
+		}
 	} catch (err) {
 		await dmCommish({ content: `⚠️ Couldn't draft the Constitution change for ${rc(p.number)} (${err.message}). ${m.url}`, components: [row(button("redraft", "Try again", 1))] });
 		throw err;
 	}
 }
 
-const redraft = (i) =>
-	once(i, async () => {
-		const [, channelId, messageId] = i.message.content.match(/channels\/\d+\/(\d+)\/(\d+)/);
-		const m = await (await client.channels.fetch(channelId)).messages.fetch(messageId);
-		await i.editReply({ content: `${i.message.content}\n🔁 Trying again…`, components: [] });
-		safely("amendment", () => proposeAmendment(m, readPost(m.content)));
-	});
-
-/** One Constitution edit for the commish: a diff, the full new text, and Apply/Skip when the bot can edit that message. */
-function amendmentMessage(target, content) {
-	const mine = target.author.id === client.user.id;
-	return {
-		content: mine ? "Apply this edit?" : "I can only edit messages I posted, so paste this into yours:",
-		embeds: [
-			{ title: target.content.split("\n").find((l) => l.trim() && l !== "--")?.slice(0, 200) ?? "Constitution", url: target.url, description: `\`\`\`diff\n${lineDiff(target.content, content).slice(0, 3500)}\n\`\`\`` },
-			{ description: `\`\`\`\n${content}\n\`\`\`` },
-		],
-		components: mine ? [row(button("apply", "Apply", 3), button("skip", "Skip", 2))] : [],
-	};
-}
-
-async function applyAmendment(i) {
-	const [, channelId, messageId] = i.message.embeds[0].url.match(/channels\/\d+\/(\d+)\/(\d+)/);
-	const content = i.message.embeds[1].description.replace(/^```\n|\n```$/g, "");
-	const target = await (await client.channels.fetch(channelId)).messages.fetch(messageId);
-	await target.edit({ content, allowedMentions: noPings });
-	await i.update({ content: `✅ Applied: ${target.url}`, components: [] });
+/** A veto undoes the Constitution edits its vote made (the commish's Undo copies hold the old text). */
+async function revertAmendments(p) {
+	for (const commish of commishes().values()) {
+		const dm = await commish.createDM();
+		for (const copy of (await dm.messages.fetch({ limit: 100 })).values()) {
+			if (copy.author.id === client.user.id && copy.components.length && copy.content.includes(`for ${rc(p.number)}:`)) await undo(client, copy, `↩️ ${rc(p.number)} was vetoed`);
+		}
+	}
 }
 
 async function checkSetup() {
