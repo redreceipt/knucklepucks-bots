@@ -23,7 +23,7 @@ export const lines = {
 	],
 	passed: ["✅ {rc} passed {tally}. Hallelujah. Holy shit.", "✅ {rc} passed {tally}. The Constitution grows."],
 	failed: ["❌ {rc} failed {tally}. Needed {need}. No bitching (Core Value #6).", "❌ {rc} failed {tally}. Needed {need}. Back to the lab."],
-	todoPassed: ["📋 {rc} passed {tally}. Update Sleeper if it applies; I'll amend the Constitution and log it. Vetoing it undoes my edits: {link}"],
+	todoPassed: ["📋 {rc} passed {tally}. Update Sleeper if it applies; I'll amend the Constitution. Vetoing it undoes my edits: {link}"],
 	todoFailed: ["📋 {rc} failed {tally}. Nothing to update. {link}"],
 	overrideStatus: ["🚫 Vetoed by the commish.\n🗳️ Override vote open until {closes}. React 👍 to overrule, 👎 to uphold. Needs {needed} 👍 (3/4)."],
 	vetoNote: [
@@ -31,7 +31,7 @@ export const lines = {
 	],
 	overruled: ["✅ {rc}: veto overruled {tally}. It's law. The commish has been humbled."],
 	upheld: ["🚫 {rc}: veto upheld {tally}. Needed {need}. The commish giveth and the commish taketh away."],
-	todoOverruled: ["📋 {rc}'s veto was overruled {tally}. Update Sleeper if it applies; I'll amend the Constitution and log it. {link}"],
+	todoOverruled: ["📋 {rc}'s veto was overruled {tally}. Update Sleeper if it applies; I'll amend the Constitution. {link}"],
 	todoUpheld: ["📋 {rc}'s veto stands {tally}. Nothing to update. {link}"],
 	sentback: ["↩️ The commish sent back **{title}**:\n> {note}\nRun `/proposal` to fix it. Your last draft is prefilled if I still have it."],
 };

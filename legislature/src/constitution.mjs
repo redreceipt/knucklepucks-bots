@@ -1,49 +1,32 @@
-// The bot edits the Constitution itself. Every edit is logged in a locked "Amendment Log" thread on the Constitution,
-// and the commish gets a copy with an Undo button.
+// The bot edits the Constitution itself and keeps every edit in a local log (JSON lines, never committed),
+// so any change can be put back: `node --env-file=.env src/restore.mjs` lists it, `... restore.mjs <n>` restores entry n.
 
-import { lineDiff } from "./proposal.mjs";
+import { appendFile, readFile } from "node:fs/promises";
 
-export const LOG = "📜 Amendment Log";
-const noPings = { parse: [] };
-const fence = (text, lang = "") => `\`\`\`${lang}\n${text}\n\`\`\``;
-const unfence = (text) => text.replace(/^```\n|\n```$/g, "");
-const heading = (text) => text.split("\n").find((l) => l.trim() && l !== "--")?.replace(/\*/g, "").slice(0, 200) ?? "Constitution";
+export const LOG_FILE = process.env.AMENDMENT_LOG || "amendments.jsonl";
 
-/** The log thread, created on the channel's last message the first time and locked so only the bot (and mods) post. */
-async function amendmentLog(channel) {
-	const named = (threads) => threads.find((t) => t.name === LOG);
-	const thread = named((await channel.threads.fetchActive()).threads) ?? named((await channel.threads.fetchArchived()).threads);
-	if (thread) {
-		if (thread.archived) await thread.setArchived(false);
-		return thread;
+export const readLog = async (file = LOG_FILE) => (await readFile(file, "utf8").catch(() => "")).split("\n").filter(Boolean).map((line) => JSON.parse(line));
+
+/** Appends one edit, with the full text before and after, to the log. */
+export const record = (entry, file = LOG_FILE) => appendFile(file, `${JSON.stringify({ at: new Date().toISOString(), rc: null, ...entry })}\n`);
+
+/** Logs, then edits, a Constitution message. `rc` ties the edit to a proposal so a veto can revert it. */
+export async function amend(target, content, reason, rc = null, file = LOG_FILE) {
+	await record({ rc, reason, url: target.url, before: target.content, after: content }, file);
+	await target.edit({ content, allowedMentions: { parse: [] } });
+}
+
+/**
+ * Puts back what a proposal's edits replaced, newest first. Skips messages already back to their old text, and won't
+ * overwrite a message that changed since; returns the URLs of those for the commish to check.
+ */
+export async function revert(fetchMessage, rc, reason, file = LOG_FILE) {
+	const changed = [];
+	for (const e of (await readLog(file)).filter((e) => e.rc === rc).reverse()) {
+		const target = await fetchMessage(e.url);
+		if (target.content === e.before) continue;
+		if (target.content !== e.after) changed.push(e.url);
+		else await amend(target, e.before, reason, null, file);
 	}
-	const created = await (await channel.messages.fetch({ limit: 1 })).first().startThread({ name: LOG, autoArchiveDuration: 10080 });
-	await created.setLocked(true);
-	return created;
-}
-
-/** Edits a Constitution message and logs the change. Returns the text it replaced. */
-export async function amend(target, content, reason) {
-	const before = target.content;
-	await target.edit({ content, allowedMentions: noPings });
-	await (await amendmentLog(target.channel)).send({ content: `${reason} → ${target.url}`, embeds: [{ description: fence(lineDiff(before, content).slice(0, 4000), "diff") }], allowedMentions: noPings });
-	return before;
-}
-
-/** The commish's copy of an applied edit: the diff, the text it replaced, and an Undo button. */
-export const appliedDm = (target, before, after, note) => ({
-	content: note,
-	embeds: [
-		{ title: heading(before), url: target.url, description: fence(lineDiff(before, after).slice(0, 3500), "diff") },
-		{ title: "Replaced text", description: fence(before) },
-	],
-	components: [{ type: 1, components: [{ type: 2, custom_id: "kp:undo", label: "Undo", style: 4 }] }],
-});
-
-/** Puts back the text an applied edit replaced (logged like any edit), then marks the commish's copy with `reason`. */
-export async function undo(client, copy, reason, update = (payload) => copy.edit(payload)) {
-	const [, channelId, messageId] = copy.embeds[0].url.match(/channels\/\d+\/(\d+)\/(\d+)/);
-	const target = await (await client.channels.fetch(channelId)).messages.fetch(messageId);
-	await amend(target, unfence(copy.embeds[1].description), reason);
-	await update({ content: `${copy.content}\n${reason}`, components: [] });
+	return changed;
 }

@@ -1,10 +1,10 @@
 // /proposal → commish approves or sends back → #Votes post + "Discuss RC 0NN" thread → 👍/👎 vote → result in #Votes,
-// the thread, and The-History-Book → the LLM amends the Constitution (logged, undoable) → commish may veto (3/4 override vote).
+// the thread, and The-History-Book → the LLM amends the Constitution (every edit logged on disk) → commish may veto (3/4 override vote).
 // No database: each proposal's state lives in its #Votes post; votes are reactions on it.
 
 import { Client, Events, GatewayIntentBits, MessageFlags } from "discord.js";
 import { draftAmendment } from "./amend.mjs";
-import { amend, appliedDm, undo } from "./constitution.mjs";
+import { amend, revert } from "./constitution.mjs";
 import { say } from "./copy.mjs";
 import { FIELDS, FRACTIONS, draftModal, draftPost, historyLine, needed, nextNumber, nextStep, numbered, overridePost, rc, readPost, resultPost, shortNames, tally, vetoPost, when, withStatus, year } from "./proposal.mjs";
 
@@ -109,7 +109,6 @@ async function onButton(i) {
 	if (action === "approve") return approve(i);
 	if (action === "sendback") return i.showModal(noteModal("sendback", "Send back for edits", "What needs fixing?", "The proposer sees this."));
 	if (action === "veto") return i.showModal(noteModal("veto", "Veto", "Why the veto?", "The league sees this in the thread."));
-	if (action === "undo") return once(i, () => undo(client, i.message, `↩️ Undone by <@${i.user.id}>`, (payload) => i.editReply(payload)));
 	if (action === "redraft") return redraft(i);
 }
 
@@ -251,7 +250,7 @@ async function setHistory(p, result) {
 	return book.send({ content: line, allowedMentions: noPings });
 }
 
-/** Has the model draft the Constitution change and applies it: logged in the Amendment Log, with an Undo for the commish. */
+/** Has the model draft the Constitution change and applies it. Every edit is logged on disk with the text it replaced. */
 async function amendConstitution(m, p) {
 	if (!config.constitution || !config.llm.apiKey) return;
 	const channel = await client.channels.fetch(config.constitution);
@@ -268,23 +267,23 @@ async function amendConstitution(m, p) {
 				await dmCommish({ content: `📜 ${rc(p.number)}: I can only edit messages I posted, so paste this into ${target.url}`, embeds: [{ description: `\`\`\`\n${edit.content}\n\`\`\`` }] });
 				continue;
 			}
-			const before = await amend(target, edit.content, `**${rc(p.number)} · ${p.title}** (${result}) ${m.url}`);
-			await dmCommish(appliedDm(target, before, edit.content, `📜 Applied to the Constitution for ${rc(p.number)}: ${summary}`));
+			await amend(target, edit.content, `${rc(p.number)} · ${p.title} (${result})`, p.number);
 		}
+		await dmCommish(`📜 Amended the Constitution for ${rc(p.number)}: ${summary} The old text is in my log if you need it back.`);
 	} catch (err) {
 		await dmCommish({ content: `⚠️ Couldn't draft the Constitution change for ${rc(p.number)} (${err.message}). ${m.url}`, components: [row(button("redraft", "Try again", 1))] });
 		throw err;
 	}
 }
 
-/** A veto undoes the Constitution edits its vote made (the commish's Undo copies hold the old text). */
+/** A veto undoes the Constitution edits its vote made, from the log. */
 async function revertAmendments(p) {
-	for (const commish of commishes().values()) {
-		const dm = await commish.createDM();
-		for (const copy of (await dm.messages.fetch({ limit: 100 })).values()) {
-			if (copy.author.id === client.user.id && copy.components.length && copy.content.includes(`for ${rc(p.number)}:`)) await undo(client, copy, `↩️ ${rc(p.number)} was vetoed`);
-		}
-	}
+	const fetchMessage = async (url) => {
+		const [, channelId, messageId] = url.match(/channels\/\d+\/(\d+)\/(\d+)/);
+		return (await client.channels.fetch(channelId)).messages.fetch(messageId);
+	};
+	const changed = await revert(fetchMessage, p.number, `${rc(p.number)} was vetoed`);
+	if (changed.length) await dmCommish(`⚠️ ${rc(p.number)} was vetoed, but these Constitution messages changed since I edited them, so I left them alone: ${changed.join(" ")}`);
 }
 
 async function checkSetup() {

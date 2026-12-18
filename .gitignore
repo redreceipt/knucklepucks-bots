@@ -4,3 +4,4 @@ auth.json
 *.sqlite*
 channels.json
 *.bak
+amendments.jsonl

@@ -140,23 +140,26 @@ test("copy fills every placeholder", () => {
 	}
 });
 
-test("auto-amendments are logged and undo restores the replaced text", async () => {
-	const { amend, appliedDm, undo, LOG } = await import("../src/constitution.mjs");
-	const log = { name: LOG, archived: true, sent: [], setArchived: async (v) => (log.archived = v), send: async (x) => log.sent.push(x) };
-	const channel = { threads: { fetchActive: async () => ({ threads: [] }), fetchArchived: async () => ({ threads: [log] }) } };
-	const target = { content: "**Article II**\n- Bench - 14", url: "https://discord.com/channels/1/2/3", channel, edit: async ({ content }) => (target.content = content) };
-	const before = await amend(target, "**Article II**\n- Bench - 12", "**RC 029 · Drop two bench spots** (Passed)");
-	assert.equal(target.content, "**Article II**\n- Bench - 12");
-	assert.equal(log.archived, false, "an archived log is reopened");
-	assert.match(log.sent[0].embeds[0].description, /- - Bench - 14\n\+ - Bench - 12/);
-
-	const copy = { ...appliedDm(target, before, target.content, "📜 Applied to the Constitution for RC 029: bench"), edit: async () => {} };
-	assert.equal(copy.embeds[0].title, "Article II");
-	assert.equal(copy.components[0].components[0].custom_id, "kp:undo");
-	let marked;
-	const client = { channels: { fetch: async () => ({ messages: { fetch: async () => target } }) } };
-	await undo(client, copy, "↩️ RC 029 was vetoed", (payload) => (marked = payload));
-	assert.equal(target.content, "**Article II**\n- Bench - 14", "the original text, markdown and all");
-	assert.equal(log.sent.length, 2, "the undo is logged too");
-	assert.deepEqual(marked, { content: "📜 Applied to the Constitution for RC 029: bench\n↩️ RC 029 was vetoed", components: [] });
+test("every Constitution edit is logged, and a veto reverts only what's unchanged since", async () => {
+	const { amend, readLog, revert } = await import("../src/constitution.mjs");
+	const { mkdtemp, rm } = await import("node:fs/promises");
+	const dir = await mkdtemp(`${(await import("node:os")).tmpdir()}/kp-`);
+	const file = `${dir}/amendments.jsonl`;
+	const message = (url, content) => ({ url, content, edit: async (p) => Object.assign(message.all[url], { content: p.content }) });
+	message.all = { a: message("a", "- Bench - 14"), b: message("b", "Deadline: week 11") };
+	await amend(message.all.a, "- Bench - 12", "RC 029 · Drop two bench spots (Passed)", 29, file);
+	await amend(message.all.b, "Deadline: week 10", "RC 029 · Drop two bench spots (Passed)", 29, file);
+	await amend(message.all.b, "Deadline: week 9", "RC 030 · Earlier deadline (Passed)", 30, file);
+	assert.deepEqual((await readLog(file)).map((e) => [e.rc, e.url, e.before, e.after]), [
+		[29, "a", "- Bench - 14", "- Bench - 12"],
+		[29, "b", "Deadline: week 11", "Deadline: week 10"],
+		[30, "b", "Deadline: week 10", "Deadline: week 9"],
+	]);
+	const changed = await revert(async (url) => message.all[url], 29, "RC 029 was vetoed", file);
+	assert.equal(message.all.a.content, "- Bench - 14", "reverted");
+	assert.equal(message.all.b.content, "Deadline: week 9", "a later rule's edit is left alone");
+	assert.deepEqual(changed, ["b"]);
+	assert.deepEqual(await revert(async (url) => message.all[url], 29, "again", file), ["b"], "reverting twice changes nothing more");
+	assert.equal((await readLog(file)).length, 4, "the revert is logged too");
+	await rm(dir, { recursive: true });
 });

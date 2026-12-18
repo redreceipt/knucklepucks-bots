@@ -8,7 +8,7 @@ A bare-bones Discord bot for the league's rule-change process (Constitution, Art
 4. **Voting (24h):** the bot adds 👍 and 👎 to the post and pings @everyone in the thread. Members click the existing reactions; #Votes stays read-only.
 5. **Results:** the bot edits the post to `RC 0NN - Title - Passed/Rejected` and adds `Yes (n)`, `No (n)`, and `No Vote (n)` lists with first names. It clears the reactions, posts the result in the thread and locks it, then writes the line in The-History-Book. Passing takes 2/3 of the whole league (8 of 12). Not voting counts the same as a no; reacting both ways counts as neither.
 6. **Veto:** when a vote passes, the commish's DM has a **Veto** button. A veto reopens the thread and runs a 24h override vote on the same post that needs 3/4 (9). The result is recorded as `Vetoed, Upheld` or `Vetoed, Overruled`.
-7. **Constitution:** for passed rules (and overruled vetoes), a free LLM drafts the amendment and the bot applies it. Every edit is logged with a diff in a locked **📜 Amendment Log** thread on #Constitution. The commish gets a DM copy with an **Undo** button, and undos are logged too. A veto automatically undoes that rule's edits, and an overruled veto reapplies them. If drafting fails, the DM has a **Try again** button.
+7. **Constitution:** for passed rules (and overruled vetoes), a free LLM drafts the amendment and the bot applies it, then DMs the commish a one-line summary. Every edit is first logged in `amendments.jsonl` on the server (never committed), with the full text before and after. A veto reverts that rule's edits from the log, but won't overwrite a message that changed since. If drafting fails, the DM has a **Try again** button.
 
 There's no database. State lives in the #Votes posts, and the bot checks them every minute, so restarts are safe.
 
@@ -19,5 +19,7 @@ There's no database. State lives in the #Votes posts, and the bot checks them ev
    `https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot+applications.commands&permissions=326417722432`
 3. Copy `.env.example` to `.env` and fill it in.
 4. Run `npm ci --omit=dev`, then install the service: `sudo cp legislature.service /etc/systemd/system/ && sudo systemctl enable --now legislature`. View logs with `journalctl -u legislature -f`.
+
+To put a Constitution message back, run `node --env-file=.env src/restore.mjs` to list the log, then `node --env-file=.env src/restore.mjs <n>` to restore the text entry *n* replaced (the restore is logged too).
 
 To change the voice, edit `src/copy.mjs`. Run the tests with `npm test`.
