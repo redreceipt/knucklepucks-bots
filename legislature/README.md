@@ -22,4 +22,4 @@ There's no database. State lives in the #Votes posts, and the bot checks them ev
 
 To put a Constitution message back, run `node --env-file=.env src/restore.mjs` to list the log, then `node --env-file=.env src/restore.mjs <n>` to restore the text entry *n* replaced (the restore is logged too).
 
-To change the voice, edit `src/copy.mjs`. Run the tests with `npm test`.
+To change the voice, edit `src/copy.mjs`. The look lives in `brand/`: the avatar (a football-leather gavel over the server crest's crossed sticks) and the banner, as SVG sources and the PNGs that get uploaded. After changing them, run `node --env-file=.env src/brand.mjs`. Run the tests with `npm test`.

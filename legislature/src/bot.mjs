@@ -7,7 +7,7 @@
 import { ChannelType, Client, Events, GatewayIntentBits, MessageFlags } from "discord.js";
 import { draftAmendment, proofread } from "./amend.mjs";
 import { amend, revert } from "./constitution.mjs";
-import { say } from "./copy.mjs";
+import { COLOR, say } from "./copy.mjs";
 import { jobs, storedMap } from "./store.mjs";
 import { FIELDS, FRACTIONS, applyFixes, draftModal, draftPost, fixList, historyLine, needed, nextNumber, nextStep, numbered, overridePost, rc, readDraft, readFixes, readPost, resultPost, shortNames, tally, vetoPost, when, withStatus, year } from "./proposal.mjs";
 
@@ -45,6 +45,7 @@ let guild;
 const button = (id, label, style) => ({ type: 2, custom_id: `kp:${id}`, label, style });
 const link = (url, label) => ({ type: 2, style: 5, url, label });
 const row = (...components) => ({ type: 1, components });
+const card = (description, extra) => ({ color: COLOR, description, ...extra });
 const ephemeral = (content) => ({ content, flags: MessageFlags.Ephemeral });
 const hours = (ms) => `${+(ms / HOUR).toFixed(2)}h`;
 const noPings = { parse: [] };
@@ -109,7 +110,7 @@ async function preview(i) {
 	const process = `**How it works:** the commish approves it → ${hours(config.discussionMs)} discussion thread in #Votes → ${hours(config.votingMs)} of 👍/👎 voting → passes with ${needed(FRACTIONS.vote, count)} of ${count} 👍 (2/3).`;
 	const message = {
 		content: say("preview", { process }),
-		embeds: [{ description: draftPost(values, fullName(i.user.id), Date.now(), await nextRc()) }],
+		embeds: [card(draftPost(values, fullName(i.user.id), Date.now(), await nextRc()))],
 		components: [row(button("submit", "Send to the commish", 3), button("edit", "Edit", 2), button("scrap", "Scrap it", 4))],
 	};
 	// Edit swaps the preview in place; Revise from a sent-back DM leaves that DM alone.
@@ -138,13 +139,13 @@ async function submit(i) {
 	const draft = i.message.embeds[0].description;
 	const dm = {
 		content: say("commishDm", { proposer: `<@${i.user.id}>`, discussion: hours(config.discussionMs) }),
-		embeds: [{ description: draft }],
+		embeds: [card(draft)],
 		components: [row(button("approve", "Approve", 3), button("discuss", "Discuss", 1), button("sendback", "Send back", 2))],
 	};
 	const reached = (await Promise.all(commishes().map((c) => c.send(dm).then(() => 1, () => 0)))).reduce((a, b) => a + b, 0);
 	if (!reached) return i.reply(ephemeral("📪 Couldn't DM the commish. Tell them to open their DMs, then hit Send again."));
-	const receipt = await i.user.send({ content: say("receipt", { title: readPost(draft).title }), embeds: [{ description: draft }] }).then(() => "", () => " (Open your DMs so I can send you updates.)");
-	await i.update({ content: say("submitted") + receipt, embeds: [{ description: draft }], components: [] });
+	const receipt = await i.user.send({ content: say("receipt", { title: readPost(draft).title }), embeds: [card(draft)] }).then(() => "", () => " (Open your DMs so I can send you updates.)");
+	await i.update({ content: say("submitted") + receipt, embeds: [card(draft)], components: [] });
 }
 
 /** Opens a private #Votes thread with the proposer and the commish, with the draft on top, or reuses the open one. */
@@ -157,7 +158,7 @@ async function discuss(i) {
 		const thread = open ?? (await (await votesChannel()).threads.create({ name: reviewName(readPost(draft).title), type: ChannelType.PrivateThread, invitable: false, autoArchiveDuration: 10080 }));
 		for (const id of [proposerId, ...commishes().keys()]) await thread.members.add(id);
 		const posted = open && (await open.messages.fetch({ limit: 50 })).some((m) => m.embeds[0]?.description === draft);
-		if (!posted) await thread.send({ content: say(open ? "revised" : "review", { proposer: `<@${proposerId}>`, commish: `<@${i.user.id}>` }), embeds: [{ description: draft }] });
+		if (!posted) await thread.send({ content: say(open ? "revised" : "review", { proposer: `<@${proposerId}>`, commish: `<@${i.user.id}>` }), embeds: [card(draft)] });
 		return thread;
 	});
 	await i.editReply({ components: [row(button("approve", "Approve", 3), link(thread.url, "Discussion"), button("sendback", "Send back", 2))] });
@@ -200,7 +201,7 @@ const sendBack = (i, note) =>
 		const draft = i.message.embeds[0].description;
 		const p = readPost(draft);
 		const proposerId = proposerOf(i.message);
-		const dm = await client.users.send(proposerId, { content: say("sentback", { title: p.title, note }), embeds: [{ description: draft }], components: [row(button("revise", "Revise", 1))] }).catch(() => null);
+		const dm = await client.users.send(proposerId, { content: say("sentback", { title: p.title, note }), embeds: [card(draft)], components: [row(button("revise", "Revise", 1))] }).catch(() => null);
 		await i.editReply({ content: `↩️ Sent back by <@${i.user.id}>: ${note}`, components: [] });
 		if (!dm) await i.followUp(ephemeral(`📪 Couldn't DM <@${proposerId}>. Tell them yourself.`));
 		else if (config.llm.apiKey) work.start(`typos:${dm.id}`, "typos", { dm: [dm.channelId, dm.id], commish: [i.message.channelId, i.message.id] });
@@ -320,7 +321,7 @@ const work = jobs(
 			const draft = message.embeds[0].description;
 			const fixes = await proofread({ values: readDraft(draft), ...config.llm });
 			if (!fixes.length) return;
-			const embeds = [{ description: draft }, { title: "✏️ Suggested fixes", description: fixList(fixes) }];
+			const embeds = [card(draft), card(fixList(fixes), { title: "✏️ Suggested fixes" })];
 			await message.edit({ content: `${message.content}\n${say("typos")}`, embeds, components: [row(button("revise", "Revise", 1), button("revisefixed", "Revise with fixes", 3))] });
 			await (await fetchMessage(...commish)).edit({ embeds });
 		},
@@ -343,7 +344,7 @@ async function amendConstitution(m, p) {
 		for (const edit of edits) {
 			const target = messages.find((x) => x.id === edit.id);
 			if (target.author.id !== client.user.id) {
-				await dmCommish({ content: `📜 ${rc(p.number)}: I can only edit messages I posted, so paste this into ${target.url}`, embeds: [{ description: `\`\`\`\n${edit.content}\n\`\`\`` }] });
+				await dmCommish({ content: `📜 ${rc(p.number)}: I can only edit messages I posted, so paste this into ${target.url}`, embeds: [card(`\`\`\`\n${edit.content}\n\`\`\``)] });
 				continue;
 			}
 			await amend(target, edit.content, `${rc(p.number)} · ${p.title} (${result})`, p.number);

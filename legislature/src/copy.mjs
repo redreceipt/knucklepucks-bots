@@ -1,5 +1,8 @@
 // The bot's voice. Edit freely; {name} placeholders are filled by say().
 
+/** Embed color: the teal of the server crest, as in brand/. */
+export const COLOR = 0x057462;
+
 export const lines = {
 	preview: ["**Here's how it'll look in #Votes.** Proofread it. Typos are forever.\n{process}"],
 	submitted: [

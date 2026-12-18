@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <!-- One hockey stick, as in the server crest: taped blade top-left, shaft down to the right. -->
+    <path id="blade" d="M 352 346 C 322 300 300 276 262 276 L 168 276 A 31 31 0 0 0 168 338 L 250 338 C 280 338 302 348 326 370 Z"/>
+    <clipPath id="blade-clip"><use xlink:href="#blade"/></clipPath>
+    <g id="stick">
+      <line x1="336" y1="354" x2="740" y2="758" stroke="#a5803a" stroke-width="34" stroke-linecap="round"/>
+      <line x1="600" y1="618" x2="722" y2="740" stroke="#f0f6f0" stroke-opacity=".4" stroke-width="6" stroke-linecap="round"/>
+      <use xlink:href="#blade" fill="#a5803a"/>
+      <g clip-path="url(#blade-clip)">
+        <rect x="186" y="268" width="96" height="80" fill="#f0f6f0"/>
+        <g stroke="#4f4f4f" stroke-width="8">
+          <line x1="200" y1="270" x2="192" y2="346"/>
+          <line x1="219" y1="270" x2="211" y2="346"/>
+          <line x1="238" y1="270" x2="230" y2="346"/>
+          <line x1="257" y1="270" x2="249" y2="346"/>
+          <line x1="276" y1="270" x2="268" y2="346"/>
+        </g>
+      </g>
+    </g>
+    <!-- The gavel head: a football-leather cylinder with flared caps, centered on 0,0. -->
+    <path id="head" d="M -136 -76 L -118 -76 Q -110 -60 -100 -60 L 100 -60 Q 110 -60 118 -76 L 136 -76 Q 166 -76 166 -46 L 166 46 Q 166 76 136 76 L 118 76 Q 110 60 100 60 L -100 60 Q -110 60 -118 76 L -136 76 Q -166 76 -166 46 L -166 -46 Q -166 -76 -136 -76 Z"/>
+    <clipPath id="head-clip"><use xlink:href="#head"/></clipPath>
+  </defs>
+
+  <rect width="1024" height="1024" fill="#057462"/>
+  <use xlink:href="#stick"/>
+  <use xlink:href="#stick" transform="translate(1024 0) scale(-1 1)"/>
+
+  <!-- Handle -->
+  <rect x="490" y="480" width="44" height="372" rx="22" fill="#a5803a" stroke="#1a1818" stroke-width="14"/>
+  <line x1="521" y1="580" x2="521" y2="826" stroke="#f0f6f0" stroke-opacity=".45" stroke-width="6" stroke-linecap="round"/>
+
+  <g transform="translate(512 428)">
+    <use xlink:href="#head" fill="none" stroke="#482984" stroke-width="38" stroke-linejoin="round"/>
+    <use xlink:href="#head" fill="#ffffff"/>
+    <g clip-path="url(#head-clip)">
+      <path d="M -170 40 Q 0 62 170 40 L 170 90 L -170 90 Z" fill="#bdbdbd"/>
+      <g fill="#bdbdbd">
+        <circle cx="34" cy="24" r="3"/><circle cx="58" cy="22" r="4"/><circle cx="82" cy="19" r="5"/>
+        <circle cx="46" cy="2" r="2.5"/><circle cx="70" cy="0" r="3.5"/><circle cx="94" cy="-3" r="4"/>
+        <circle cx="82" cy="-24" r="2.5"/><circle cx="104" cy="-26" r="3"/>
+      </g>
+    </g>
+    <line x1="-78" y1="-22" x2="78" y2="-22" stroke="#1a1818" stroke-width="12" stroke-linecap="round"/>
+    <g stroke="#1a1818" stroke-width="11" stroke-linecap="round">
+      <line x1="-48" y1="-40" x2="-48" y2="-4"/>
+      <line x1="-16" y1="-40" x2="-16" y2="-4"/>
+      <line x1="16" y1="-40" x2="16" y2="-4"/>
+      <line x1="48" y1="-40" x2="48" y2="-4"/>
+    </g>
+    <use xlink:href="#head" fill="none" stroke="#1a1818" stroke-width="22" stroke-linejoin="round"/>
+    <line x1="-118" y1="-60" x2="-118" y2="60" stroke="#1a1818" stroke-width="12"/>
+    <line x1="118" y1="-60" x2="118" y2="60" stroke="#1a1818" stroke-width="12"/>
+  </g>
+</svg>
